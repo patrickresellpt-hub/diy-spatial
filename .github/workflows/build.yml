@@ -422,6 +422,37 @@ jobs:
           tar xzf p.tgz -C proj
           ls -R proj | head -40
 
+      - name: Patch app (start fix)
+        run: |
+          python3 - proj <<'PY'
+          import sys
+          root = sys.argv[1]
+          a = root + '/app/src/main/assets/js/app.js'
+          s = open(a, encoding='utf-8').read()
+          old1 = "    try { await document.documentElement.requestFullscreen?.(); } catch { }\n    try { await screen.orientation?.lock?.('landscape'); } catch { }\n"
+          new1 = ("    bootLog('A iniciar...');\n"
+                  "    const quick = p => Promise.race([Promise.resolve(p).catch(() => {}), new Promise(r => setTimeout(r, 400))]);\n"
+                  "    try { await quick(document.documentElement.requestFullscreen?.()); } catch { }\n"
+                  "    try { await quick(screen.orientation?.lock?.('landscape')); } catch { }\n")
+          old2 = "$('startBtn').addEventListener('click', start);\n"
+          new2 = old2 + "window.__appLoaded = true;\n"
+          assert old1 in s and old2 in s, 'app.js anchors missing'
+          s = s.replace(old1, new1).replace(old2, new2)
+          open(a, 'w', encoding='utf-8').write(s)
+          h = root + '/app/src/main/assets/index.html'
+          t = open(h, encoding='utf-8').read()
+          old3 = '<script type="module" src="js/app.js"></script>'
+          new3 = ('<script>\n'
+           'window.__bootErr=function(m){var e=document.getElementById("bootMsg");if(e)e.textContent="Erro: "+m;};\n'
+           'window.addEventListener("error",function(e){__bootErr((e.message||"erro")+" "+(e.filename||"")+":"+(e.lineno||""));},true);\n'
+           'window.addEventListener("unhandledrejection",function(e){var r=e.reason;__bootErr(String(r&&r.message||r));});\n'
+           'document.getElementById("startBtn").addEventListener("click",function(){if(!window.__appLoaded)__bootErr("a app nao carregou (js/app.js)");});\n'
+           '</script>\n' + old3)
+          assert old3 in t, 'index anchor missing'
+          open(h, 'w', encoding='utf-8').write(t.replace(old3, new3))
+          print('patched')
+          PY
+
       - name: Download offline libraries
         run: cd proj && bash scripts/fetch-libs.sh
 
