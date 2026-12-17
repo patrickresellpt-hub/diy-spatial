@@ -453,6 +453,23 @@ jobs:
           print('patched')
           PY
 
+      - name: Patch app (three init fix)
+        run: |
+          python3 - proj <<'PY'
+          import sys
+          a = sys.argv[1] + '/app/src/main/assets/js/app.js'
+          s = open(a, encoding='utf-8').read()
+          r = [("const _inv = new THREE.Matrix4();", "let _inv;"),
+               ("const _q = new THREE.Quaternion(), _Y = new THREE.Vector3(0, 1, 0);", "let _q, _Y;"),
+               ("    THREE = await importEither(LOCAL.three, CDN.three);\n",
+                "    THREE = await importEither(LOCAL.three, CDN.three);\n    _inv = new THREE.Matrix4(); _q = new THREE.Quaternion(); _Y = new THREE.Vector3(0, 1, 0);\n")]
+          for o, n in r:
+              assert s.count(o) == 1, o
+              s = s.replace(o, n)
+          open(a, 'w', encoding='utf-8').write(s)
+          print('patched fix2')
+          PY
+
       - name: Download offline libraries
         run: cd proj && bash scripts/fetch-libs.sh
 
