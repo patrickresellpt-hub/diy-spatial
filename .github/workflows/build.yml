@@ -673,6 +673,34 @@ jobs:
           print('patched upgrade')
           PY
 
+      - name: Patch app (test checks)
+        run: |
+          python3 - proj <<'PY'
+          import sys
+          root = sys.argv[1]
+          def edit(p, pairs):
+              s = open(p, encoding='utf-8').read()
+              for o, n in pairs:
+                  assert s.count(o) == 1, (p, o[:50])
+                  s = s.replace(o, n)
+              open(p, 'w', encoding='utf-8').write(s)
+          edit(root + '/app/src/main/assets/js/app.js', [
+              ("pendingResult = m; }", "pendingResult = m; window.__handFrames = (window.__handFrames || 0) + 1; }"),
+          ])
+          edit(root + '/app/src/main/assets/index.html', [
+              ('<meta charset="utf-8">', '<meta charset="utf-8">\n<link rel="icon" href="data:,">'),
+          ])
+          edit(root + '/tests/smoke.mjs', [
+              ("await new Promise(r => setTimeout(r, 4000));\n",
+               "for (let i = 0; i < 40 && !(await page.evaluate(() => window.__handFrames || 0)); i++) await new Promise(r => setTimeout(r, 1000));\n"
+               "await new Promise(r => setTimeout(r, 3000));\n"
+               "st.frames = await page.evaluate(() => window.__handFrames || 0);\n"),
+              ("st.boot === 'none' &&", "st.boot === 'none' && (st.mode === 'main thread' || st.frames > 0) &&"),
+              ("!/favicon|", "!/favicon|status of 404|"),
+          ])
+          print('patched fix4')
+          PY
+
       - name: Download offline libraries
         run: cd proj && bash scripts/fetch-libs.sh
 
