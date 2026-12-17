@@ -701,6 +701,181 @@ jobs:
           print('patched fix4')
           PY
 
+      - name: Patch app (Quest hand overlay, pointer, branding)
+        run: |
+          python3 - proj <<'PY'
+          import sys
+          root = sys.argv[1]
+          A = root + '/app/src/main/assets/'
+          def edit(p, pairs):
+              s = open(p, encoding='utf-8').read()
+              for o, n in pairs:
+                  assert s.count(o) == 1, (p, o[:60])
+                  s = s.replace(o, n)
+              open(p, 'w', encoding='utf-8').write(s)
+
+          with open(A + 'js/shaders.js', 'a', encoding='utf-8') as f:
+              f.write(r'''
+          // Quest-style hand overlay (mono, drawn exactly over the real hand in the camera image).
+          export const OVL_PT_VERT = `attribute vec3 aColor; attribute float aSize; uniform mat4 uCenterProj; uniform float uPx; varying vec3 vColor;
+          void main(){ vColor = aColor; gl_Position = uCenterProj * vec4(position, 1.0); gl_PointSize = aSize * uPx; }`;
+          export const OVL_PT_FRAG = `varying vec3 vColor;
+          void main(){ float d = length(gl_PointCoord - 0.5); if (d > 0.5) discard;
+            float edge = 1.0 - smoothstep(0.42, 0.5, d);
+            vec3 col = mix(vec3(0.05), vColor, step(d, 0.36));
+            col = mix(col, vec3(1.0), 1.0 - smoothstep(0.1, 0.2, d));
+            gl_FragColor = vec4(col, edge); }`;
+          export const OVL_LINE_VERT = `attribute vec3 aColor; attribute float aAlpha; uniform mat4 uCenterProj; varying vec3 vColor; varying float vAlpha;
+          void main(){ vColor = aColor; vAlpha = aAlpha; gl_Position = uCenterProj * vec4(position, 1.0); }`;
+          export const OVL_LINE_FRAG = `varying vec3 vColor; varying float vAlpha;
+          void main(){ gl_FragColor = vec4(vColor, vAlpha); }`;
+          export const RAY_VERT = `attribute float aT; varying float vT;
+          void main(){ vT = aT; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }`;
+          export const RAY_FRAG = `uniform vec3 uColor; varying float vT;
+          void main(){ gl_FragColor = vec4(uColor, 0.8 * (1.0 - vT * 0.8)); }`;
+          ''')
+
+          OVERLAY = r'''const pxUniform = { value: 1 };
+          const FINGER_RGB = [[1, 1, 1], [1, 0.36, 0.36], [1, 0.78, 0.24], [0.28, 0.9, 0.55], [0.24, 0.7, 1], [0.7, 0.43, 1]];
+          const fingerOf = i => (i === 0 ? 0 : Math.floor((i - 1) / 4) + 1);
+          let overlayPtsMat = null, overlayLineMat = null, rayMat = null;
+          function makeOverlay() {
+            if (!overlayPtsMat) {
+              overlayPtsMat = new THREE.ShaderMaterial({ uniforms: { uCenterProj: occluderMat.uniforms.uCenterProj, uPx: pxUniform },
+                vertexShader: OVL_PT_VERT, fragmentShader: OVL_PT_FRAG, transparent: true, depthTest: false, depthWrite: false });
+              overlayLineMat = new THREE.ShaderMaterial({ uniforms: { uCenterProj: occluderMat.uniforms.uCenterProj },
+                vertexShader: OVL_LINE_VERT, fragmentShader: OVL_LINE_FRAG, transparent: true, depthTest: false, depthWrite: false });
+            }
+            const dyn = (n, k) => new THREE.BufferAttribute(new Float32Array(n * k), k).setUsage(THREE.DynamicDrawUsage);
+            const pg = new THREE.BufferGeometry();
+            pg.setAttribute('position', dyn(22, 3)); pg.setAttribute('aColor', dyn(22, 3)); pg.setAttribute('aSize', dyn(22, 1));
+            const points = new THREE.Points(pg, overlayPtsMat);
+            const n = (BONES.length + 1) * 2;
+            const lg = new THREE.BufferGeometry();
+            lg.setAttribute('position', dyn(n, 3)); lg.setAttribute('aColor', dyn(n, 3)); lg.setAttribute('aAlpha', dyn(n, 1));
+            const lines = new THREE.LineSegments(lg, overlayLineMat);
+            for (const o of [points, lines]) { o.frustumCulled = false; o.visible = false; }
+            lines.renderOrder = 11; points.renderOrder = 12;
+            return { points, lines };
+          }
+          function updateOverlay(h, P, g) {
+            h.flash = Math.max(0, h.flash - 0.08);
+            const pa = h.ovl.points.geometry.attributes;
+            for (let i = 0; i < 21; i++) {
+              pa.position.array.set(P[i], i * 3);
+              pa.aColor.array.set(FINGER_RGB[fingerOf(i)], i * 3);
+              pa.aSize.array[i] = (i === 0 || i % 4 === 0) ? 10 : 7;
+            }
+            const pinchCol = g.pinch ? [0.04, 0.52, 1] : [1, 1, 1];
+            pa.position.array.set(g.pinchPoint, 63);
+            pa.aColor.array.set(pinchCol, 63);
+            pa.aSize.array[21] = g.pinch ? 16 + 22 * h.flash : 0;
+            pa.position.needsUpdate = pa.aColor.needsUpdate = pa.aSize.needsUpdate = true;
+            const la = h.ovl.lines.geometry.attributes;
+            BONES.forEach(([a, b], k) => {
+              la.position.array.set(P[a], k * 6); la.position.array.set(P[b], k * 6 + 3);
+              const c = FINGER_RGB[fingerOf(b)];
+              la.aColor.array.set(c, k * 6); la.aColor.array.set(c, k * 6 + 3);
+              la.aAlpha.array[k * 2] = la.aAlpha.array[k * 2 + 1] = 0.85;
+            });
+            const k = BONES.length;
+            la.position.array.set(P[4], k * 6); la.position.array.set(P[8], k * 6 + 3);
+            la.aColor.array.set(pinchCol, k * 6); la.aColor.array.set(pinchCol, k * 6 + 3);
+            const near = Math.min(1, Math.max(0, 1 - (g.pinchRatio - 0.28) / 0.5));
+            la.aAlpha.array[k * 2] = la.aAlpha.array[k * 2 + 1] = g.pinch ? 1 : near * 0.8;
+            la.position.needsUpdate = la.aColor.needsUpdate = la.aAlpha.needsUpdate = true;
+          }
+          function makeRay() {
+            if (!rayMat) rayMat = new THREE.ShaderMaterial({ uniforms: { uColor: { value: new THREE.Color(1, 1, 1) } },
+              vertexShader: RAY_VERT, fragmentShader: RAY_FRAG, transparent: true, depthWrite: false });
+            const geo = new THREE.BufferGeometry();
+            geo.setAttribute('position', new THREE.BufferAttribute(new Float32Array(6), 3).setUsage(THREE.DynamicDrawUsage));
+            geo.setAttribute('aT', new THREE.BufferAttribute(new Float32Array([0, 1]), 1));
+            const line = new THREE.Line(geo, rayMat.clone());
+            line.frustumCulled = false; line.renderOrder = 9; line.visible = false;
+            return line;
+          }
+          function updateRay(h) {
+            if (!settings.pointer || h.mode === 'two' || h.g.grab) return;
+            const start = toWorld(h.P[8], tmp.rs || (tmp.rs = new THREE.Vector3()));
+            const end = tmp.re || (tmp.re = new THREE.Vector3());
+            if (h.hover) end.copy(h.hover.point); else end.copy(start).addScaledVector(h.rayD, 1.4);
+            const a = h.ray.geometry.attributes.position.array;
+            a[0] = start.x; a[1] = start.y; a[2] = start.z; a[3] = end.x; a[4] = end.y; a[5] = end.z;
+            h.ray.geometry.attributes.position.needsUpdate = true;
+            h.ray.material.uniforms.uColor.value.setHex(h.hover && h.hover.button ? 0x0a84ff : h.g.pinch ? 0x5ac8fa : 0xffffff);
+            h.ray.visible = true;
+          }
+          '''
+
+          edit(A + 'js/app.js', [
+            ("POST_VERT, POST_FRAG,\n} from './shaders.js';",
+             "POST_VERT, POST_FRAG,\n  OVL_PT_VERT, OVL_PT_FRAG, OVL_LINE_VERT, OVL_LINE_FRAG, RAY_VERT, RAY_FRAG,\n} from './shaders.js';"),
+            ("skeleton: false,", "handOverlay: true, pointer: true,"),
+            ("  { key: 'skeleton', label: 'Show hand skeleton', type: 'bool' },",
+             "  { key: 'handOverlay', label: 'Hand tracking overlay', type: 'bool' },\n  { key: 'pointer', label: 'Pointer ray', type: 'bool' },"),
+            ("  const skelGeo = new THREE.BufferGeometry();\n"
+             "  skelGeo.setAttribute('position', new THREE.BufferAttribute(new Float32Array(BONES.length * 6), 3).setUsage(THREE.DynamicDrawUsage));\n"
+             "  const skel = new THREE.LineSegments(skelGeo, new THREE.LineBasicMaterial({ color: 0x66e0ff, depthTest: false, transparent: true }));\n"
+             "  skel.frustumCulled = false; skel.renderOrder = 11; skel.visible = false;\n"
+             "  head.add(skel);\n",
+             "  const ovl = makeOverlay();\n  head.add(ovl.points, ovl.lines);\n  const ray = makeRay();\n  scene.add(ray);\n"),
+            ("    occ, skel, cursor,", "    occ, ovl, ray, cursor, flash: 0, lastClick: -1e9, hoverKey: '', hoverSince: 0,"),
+            ("function updateSkeleton(slot, P) {\n"
+             "  const arr = slot.skel.geometry.attributes.position.array;\n"
+             "  BONES.forEach(([a, b], k) => { arr.set(P[a], k * 6); arr.set(P[b], k * 6 + 3); });\n"
+             "  slot.skel.geometry.attributes.position.needsUpdate = true;\n}\n", OVERLAY),
+            ("nowMs - h.lastSeen > 220", "nowMs - h.lastSeen > 300"),
+            ("    h.skel.visible = h.present && settings.skeleton;\n",
+             "    h.ovl.points.visible = h.ovl.lines.visible = h.present && settings.handOverlay;\n    h.ray.visible = false;\n"),
+            ("    if (h.skel.visible) updateSkeleton(h, P);\n", ""),
+            ("    if (h.mode === 'idle' || h.mode === 'press') h.hover = hitWindows(h.rayO, h.rayD);\n",
+             "    if (h.mode === 'idle' || h.mode === 'press') h.hover = hitWindows(h.rayO, h.rayD);\n"
+             "    const hk = h.hover ? h.hover.win.ui.id + ':' + (h.hover.button ? h.hover.button.id : h.hover.part) : '';\n"
+             "    if (hk !== h.hoverKey) { h.hoverKey = hk; h.hoverSince = nowMs; }\n"
+             "    if (h.g.pinchStart) h.flash = 1;\n"),
+            ("    continueInteraction(h, nowMs);\n",
+             "    continueInteraction(h, nowMs);\n    if (settings.handOverlay) updateOverlay(h, P, g);\n    updateRay(h);\n"),
+            ("h.cursor.scale.setScalar(s * Math.max(0.6, h.hover.dist));",
+             "h.cursor.scale.setScalar(s * (h.hover.button ? 1.4 : 1) * Math.max(0.6, h.hover.dist));"),
+            ("  if (hv && hv.button && via === 'pinch') { h.mode = 'press';",
+             "  if (hv && hv.button && via === 'pinch') { if (nowMs - h.lastClick < 350 || nowMs - h.hoverSince < 60) return; h.mode = 'press';"),
+            ("      runAction(h.press.action, h.press.win);", "      h.lastClick = nowMs;\n      runAction(h.press.action, h.press.win);"),
+            ("  renderer.setSize(viewW, viewH, false);\n", "  renderer.setSize(viewW, viewH, false);\n  pxUniform.value = renderer.getPixelRatio();\n"),
+            ("window.__appLoaded = true;\n", "window.__appLoaded = true;\nwindow.__injectHands = (lms, wl) => applyHands(lms, wl, performance.now());\n"),
+          ])
+
+          edit(A + 'index.html', [("<title>DIY Spatial</title>", "<title>PATRICK VISION OS</title>"), ("<h1>DIY Spatial</h1>", "<h1>PATRICK VISION OS</h1>")])
+          edit(root + '/app/src/main/AndroidManifest.xml', [('android:label="DIY Spatial"', 'android:label="PATRICK VISION OS"')])
+
+          INJECT = r'''st.inject = await page.evaluate(async () => {
+            const hand = (pinch, ox) => { const lm = [], wl = [];
+              for (let i = 0; i < 21; i++) {
+                const f = i === 0 ? 0 : Math.floor((i - 1) / 4), j = i === 0 ? 0 : (i - 1) % 4 + 1;
+                let x = (f - 2) * 0.02, y = 0.03 + j * 0.022;
+                if (i === 0) { x = 0; y = -0.04; }
+                if (f === 0 && i) { x = -0.045 + j * 0.008; y = j * 0.012; }
+                if (pinch && (i === 8 || i === 4)) { x = -0.02; y = 0.06; }
+                wl.push({ x, y: -y, z: 0 }); lm.push({ x: 0.5 + ox + x * 1.6, y: 0.5 - y * 1.6, z: 0 });
+              }
+              return [lm, wl]; };
+            let errs = 0, err = null;
+            for (let k = 0; k < 60; k++) {
+              const [a, b] = hand(k > 20 && k < 40, -0.05), [c, d] = hand(false, 0.15);
+              try { window.__injectHands([a, c], [b, d]); } catch (e) { errs++; err = String(e); }
+              await new Promise(r => setTimeout(r, 33));
+            }
+            return { errs, err };
+          });
+          '''
+          edit(root + '/tests/smoke.mjs', [
+            ("|GPU|WebGL|gpu/", "/"),
+            ("console.log('STATE', JSON.stringify(st));\n", INJECT + "console.log('STATE', JSON.stringify(st));\n"),
+            ("/fps/.test(st.status))", "/fps/.test(st.status) && st.inject && st.inject.errs === 0)"),
+          ])
+          print('patched fix5')
+          PY
+
       - name: Download offline libraries
         run: cd proj && bash scripts/fetch-libs.sh
 
